@@ -1,8 +1,8 @@
 # Brainroot Control: LAN page that lifts AdGuard Home's "Blocked Services"
 # for UNLOCK_MINUTES, UNLOCKS_PER_DAY times a day (quota renews at midnight).
 #
-# Meant to live in the server config as services/brainroot-control/ (this whole
-# folder: default.nix, server.js, public/), imported from configuration.nix.
+# Imported by the server config (services/brainroot-control/default.nix), which
+# fetches this repository with builtins.fetchGit and imports this file.
 #
 # Native service like services/adguard (no docker): it's small, and it must
 # be able to put the blocks back even when the external disk / docker are
@@ -11,10 +11,12 @@
 #
 # Credentials: reuses /etc/adguardhome-credentials.env (ADGUARD_USER /
 # ADGUARD_PASS), the same file services/adguard/dnslan.nix reads.
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 
 let
-  port = 3090;
+  # Port 80, so the page is just http://brainroot.lan (nothing else on this
+  # host uses 80: nginx listens on 8000-8082 and 9000 only).
+  port = 80;
 
   app = pkgs.runCommand "brainroot-control" { } ''
     mkdir -p $out/public
@@ -39,6 +41,10 @@ in
       TIME_ZONE = "America/Sao_Paulo";
       # Checked by the app too, not only by the firewall below.
       ALLOWED_NETS = "192.168.15.0/24,fd00::/64,127.0.0.1/32,::1/128";
+      # brainroot.lan -> this host, kept in AdGuard by the app on each start.
+      # A CNAME to the name dnslan-update maintains (services/adguard), so it
+      # follows this host's IP.
+      DNS_REWRITE = "brainroot.lan=${config.networking.hostName}.lan";
     };
 
     serviceConfig = {
@@ -46,6 +52,9 @@ in
       EnvironmentFile = "/etc/adguardhome-credentials.env";
       DynamicUser = true;
       StateDirectory = "brainroot-control";
+      # Port 80 without root.
+      AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+      CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
       Restart = "always";
       RestartSec = 5;
 

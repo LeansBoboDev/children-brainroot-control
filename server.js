@@ -42,6 +42,9 @@ const cfg = {
   allowedNets: (process.env.ALLOWED_NETS || '192.168.15.0/24,fd00::/64,127.0.0.1/32,::1/128')
     .split(',').map((s) => s.trim()).filter(Boolean),
   stateFile: process.env.STATE_FILE || path.join(stateDir, 'state.json'),
+  // "name=answer": a DNS rewrite kept in AdGuard, e.g. the page's own name
+  // ("brainroot.lan=server.lan"; the answer may be an IP or a name).
+  dnsRewrite: process.env.DNS_REWRITE || '',
 };
 
 if (!cfg.adguardUser || !cfg.adguardPass) {
@@ -164,6 +167,31 @@ async function getServiceNames() {
   const all = await adguard('GET', '/blocked_services/all');
   serviceNames = Object.fromEntries((all.blocked_services || []).map((s) => [s.id, s.name]));
   return serviceNames;
+}
+
+// Creates or fixes cfg.dnsRewrite in AdGuard's DNS rewrites; retried until
+// AdGuard answers (it may come up after this service on boot).
+async function ensureDnsRewrite() {
+  const [domain, answer] = cfg.dnsRewrite.split('=').map((s) => s.trim());
+  if (!domain || !answer) throw new Error(`DNS_REWRITE must be "name=answer", got "${cfg.dnsRewrite}"`);
+  const list = (await adguard('GET', '/rewrite/list')) || [];
+  const cur = list.find((r) => r.domain === domain);
+  if (cur && cur.answer === answer) return;
+  if (cur) {
+    await adguard('PUT', '/rewrite/update', { target: { domain, answer: cur.answer }, update: { domain, answer } });
+    console.log(`dns rewrite: ${domain} ${cur.answer} -> ${answer}`);
+  } else {
+    await adguard('POST', '/rewrite/add', { domain, answer });
+    console.log(`dns rewrite: ${domain} -> ${answer} (added)`);
+  }
+}
+
+function keepDnsRewrite() {
+  if (!cfg.dnsRewrite) return;
+  ensureDnsRewrite().catch((e) => {
+    console.error(`dns rewrite failed, retrying in 30 s: ${e.message}`);
+    setTimeout(keepDnsRewrite, 30000).unref();
+  });
 }
 
 // ── Serialized operations ───────────────────────────────────────────────────
@@ -312,6 +340,7 @@ const server = http.createServer(async (req, res) => {
 loadState();
 rollDay();
 relockIfDue().catch((e) => console.error(`relock on start failed, retrying: ${e.message}`));
+keepDnsRewrite();
 
 server.listen(cfg.port, cfg.host, () => {
   console.log(`listening on ${cfg.host}:${cfg.port}, AdGuard at ${cfg.adguardUrl}, ` +
