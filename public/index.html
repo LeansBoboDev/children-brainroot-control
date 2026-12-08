@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liberar redes</title>
+<style>
+  :root {
+    --bg: #f4f2ee; --card: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e4e1db;
+    --red: #c8372d; --red-bg: #fbeae8; --green: #1f8a4c; --green-bg: #e6f4ec;
+    --blue: #2b5fd9; --amber: #a86400; --amber-bg: #fdf1dc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141416; --card: #1e1e21; --ink: #f1f1f3; --muted: #a0a0a8; --line: #2e2e33;
+      --red: #ff6b5f; --red-bg: #3a1d1b; --green: #4cd28a; --green-bg: #15301f;
+      --blue: #6f97ff; --amber: #ffb547; --amber-bg: #3a2c12;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    background: var(--bg); color: var(--ink);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    width: 100%; max-width: 420px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 20px; padding: 28px 24px; text-align: center;
+  }
+  h1 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 0 0 18px; letter-spacing: .02em; }
+  .badge {
+    display: inline-block; padding: 6px 14px; border-radius: 999px; font-weight: 700; font-size: 14px;
+  }
+  .badge.blocked { background: var(--red-bg); color: var(--red); }
+  .badge.free { background: var(--green-bg); color: var(--green); }
+  .badge.warn { background: var(--amber-bg); color: var(--amber); }
+  .big { font-size: 56px; font-weight: 800; font-variant-numeric: tabular-nums; margin: 14px 0 2px; letter-spacing: -.02em; }
+  .sub { color: var(--muted); margin: 0 0 20px; min-height: 1.45em; }
+  button {
+    width: 100%; border: 0; border-radius: 14px; padding: 16px; font: inherit; font-weight: 700; font-size: 17px;
+    background: var(--blue); color: #fff; cursor: pointer;
+  }
+  button:disabled { background: var(--line); color: var(--muted); cursor: not-allowed; }
+  .dots { display: flex; justify-content: center; gap: 8px; margin: 22px 0 6px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--blue); }
+  .dot.used { background: var(--line); }
+  .left { color: var(--muted); font-size: 14px; margin: 0; }
+  .msg { margin: 14px 0 0; font-size: 14px; color: var(--red); min-height: 1.45em; }
+  .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 22px 0 0; }
+  .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  details { margin-top: 18px; font-size: 13px; color: var(--muted); text-align: left; }
+  summary { cursor: pointer; text-align: center; }
+  ul { list-style: none; padding: 0; margin: 8px 0 0; }
+  li { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Redes sociais</h1>
+  <span id="badge" class="badge">…</span>
+  <div id="big" class="big">--:--</div>
+  <p id="sub" class="sub"></p>
+  <button id="btn" disabled>Carregando…</button>
+  <div id="dots" class="dots"></div>
+  <p id="left" class="left"></p>
+  <p id="msg" class="msg" role="status"></p>
+  <div id="chips" class="chips"></div>
+  <details id="log" hidden>
+    <summary>Liberações de hoje</summary>
+    <ul id="uses"></ul>
+  </details>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let s = null;          // last status from the server
+  let skew = 0;          // server clock - local clock
+  let busy = false;
+
+  const time = (ms) => new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const mmss = (ms) => {
+    const t = Math.max(0, Math.ceil(ms / 1000));
+    return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  };
+
+  function render() {
+    if (!s) return;
+    const now = Date.now() + skew;
+    const unlocked = s.unlockedUntil && s.unlockedUntil > now;
+    const badge = $('badge'), btn = $('btn');
+
+    if (s.adguardError) {
+      badge.className = 'badge warn'; badge.textContent = 'Sem conexão';
+      $('big').textContent = '--:--'; $('sub').textContent = s.adguardError;
+    } else if (unlocked) {
+      badge.className = 'badge free'; badge.textContent = 'Liberado';
+      $('big').textContent = mmss(s.unlockedUntil - now);
+      $('sub').textContent = `Bloqueia de novo às ${time(s.unlockedUntil)}`;
+    } else if (s.scheduleFreeUntil) {
+      badge.className = 'badge free'; badge.textContent = 'Liberado pelo horário';
+      $('big').textContent = s.scheduleFreeUntil; $('sub').textContent = 'Liberado até esse horário';
+    } else if (s.services.length === 0) {
+      badge.className = 'badge free'; badge.textContent = 'Nada bloqueado';
+      $('big').textContent = '--:--'; $('sub').textContent = 'Nenhuma rede está bloqueada agora';
+    } else {
+      badge.className = 'badge blocked'; badge.textContent = 'Bloqueado';
+      $('big').textContent = mmss(s.unlockMinutes * 60000);
+      $('sub').textContent = s.remaining > 0 ? `Libera por ${s.unlockMinutes} minutos` : 'As liberações de hoje acabaram';
+    }
+
+    const canUnlock = !s.adguardError && !unlocked && !s.scheduleFreeUntil && s.services.length > 0 && s.remaining > 0;
+    btn.disabled = busy || !canUnlock;
+    btn.textContent = busy ? 'Liberando…'
+      : unlocked ? 'Liberado'
+      : s.remaining === 0 ? 'Volta amanhã'
+      : `Liberar por ${s.unlockMinutes} minutos`;
+
+    $('dots').innerHTML = '';
+    for (let i = 0; i < s.unlocksPerDay; i++) {
+      const d = document.createElement('span');
+      d.className = 'dot' + (i < s.unlocksPerDay - s.remaining ? ' used' : '');
+      $('dots').append(d);
+    }
+    $('left').textContent = `${s.remaining} de ${s.unlocksPerDay} liberações hoje · renova à meia-noite`;
+
+    $('chips').innerHTML = '';
+    for (const name of s.services) {
+      const c = document.createElement('span'); c.className = 'chip'; c.textContent = name; $('chips').append(c);
+    }
+
+    $('log').hidden = s.uses.length === 0;
+    $('uses').innerHTML = '';
+    for (const u of s.uses) {
+      const li = document.createElement('li');
+      const a = document.createElement('span'); a.textContent = time(u.at);
+      const b = document.createElement('span'); b.textContent = u.ip === s.you ? `${u.ip} (você)` : u.ip;
+      li.append(a, b); $('uses').append(li);
+    }
+  }
+
+  function apply(data) {
+    s = data; skew = data.now - Date.now(); render();
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      if (!r.ok) throw new Error();
+      apply(await r.json());
+    } catch {
+      $('msg').textContent = 'Sem conexão com o servidor.';
+      return;
+    }
+    if ($('msg').textContent === 'Sem conexão com o servidor.') $('msg').textContent = '';
+  }
+
+  $('btn').addEventListener('click', async () => {
+    busy = true; $('msg').textContent = ''; render();
+    try {
+      const r = await fetch('/api/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) $('msg').textContent = data.error || 'Não deu certo. Tente de novo.';
+      else apply(data);
+    } catch {
+      $('msg').textContent = 'Sem conexão com o servidor.';
+    }
+    busy = false;
+    await refresh();
+  });
+
+  // Countdown every second; status from the server every 10 s, and right
+  // when an unlock ends.
+  let wasUnlocked = false;
+  setInterval(() => {
+    render();
+    const unlocked = !!(s && s.unlockedUntil && s.unlockedUntil > Date.now() + skew);
+    if (wasUnlocked && !unlocked) refresh();
+    wasUnlocked = unlocked;
+  }, 1000);
+  setInterval(refresh, 10000);
+  refresh();
+</script>
+</body>
+</html>
