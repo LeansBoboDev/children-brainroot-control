@@ -45,6 +45,9 @@ in
       # A CNAME to the name dnslan-update maintains (services/adguard), so it
       # follows this host's IP.
       DNS_REWRITE = "brainroot.lan=${config.networking.hostName}.lan";
+      # DNS blocklists also turned off during an unlock (by name or URL,
+      # comma-separated). Left alone while they're off in AdGuard.
+      UNLOCK_FILTERS = "DoH/VPN/TOR/Proxy Bypass";
     };
 
     serviceConfig = {

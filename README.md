@@ -6,9 +6,11 @@ resets at midnight (America/Sao_Paulo).
 
 ## How it works
 - **Unlock**: reads AdGuard's global blocked services list, saves it to
-  `state.json`, then empties it. AdGuard's schedule is left untouched.
-- **After 20 min**: puts the saved list back, merged with anything added in the
-  AdGuard UI in the meantime. If AdGuard doesn't answer, it retries every 2 s.
+  `state.json`, then empties it. AdGuard's schedule is left untouched. The DNS
+  blocklists named in `UNLOCK_FILTERS` (e.g. *DoH/VPN/TOR/Proxy Bypass*) are
+  turned off too, if they are on.
+- **After 20 min**: turns those blocklists back on and puts the saved list
+  back, merged with anything added in the AdGuard UI in the meantime. If AdGuard doesn't answer, it retries every 2 s.
   If the service restarts during an unlock, the block comes back as soon as it
   is up again.
 - It refuses to unlock when nothing is blocked, when already unlocked, or when
@@ -38,6 +40,7 @@ node server.js                             # http://localhost:3090
 | `TIME_ZONE`         | `America/Sao_Paulo` (when the quota resets at midnight)       |
 | `ALLOWED_NETS`      | `192.168.15.0/24,fd00::/64,127.0.0.1/32,::1/128`              |
 | `STATE_FILE`        | `$STATE_DIRECTORY/state.json`, or `./state/state.json`        |
+| `UNLOCK_FILTERS`    | empty; DNS blocklists (name or URL, comma-separated) also turned off during an unlock |
 | `DNS_REWRITE`       | empty; `name=answer` creates/fixes that DNS rewrite in AdGuard on start |
 
 ## Install on a NixOS server

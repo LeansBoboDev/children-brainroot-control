@@ -45,6 +45,10 @@ const cfg = {
   // "name=answer": a DNS rewrite kept in AdGuard, e.g. the page's own name
   // ("brainroot.lan=server.lan"; the answer may be an IP or a name).
   dnsRewrite: process.env.DNS_REWRITE || '',
+  // DNS blocklists (AdGuard "Filters > DNS blocklists"), by name or URL,
+  // turned off during an unlock too (and back on after), e.g. a VPN/DoH
+  // bypass list that would otherwise keep blocking. Comma-separated.
+  unlockFilters: (process.env.UNLOCK_FILTERS || '').split(',').map((s) => s.trim()).filter(Boolean),
 };
 
 if (!cfg.adguardUser || !cfg.adguardPass) {
@@ -160,6 +164,17 @@ async function adguard(method, p, body) {
 const getBlocked = () => adguard('GET', '/blocked_services/get'); // { ids, schedule }
 const putBlocked = (ids, schedule) => adguard('PUT', '/blocked_services/update', { ids, schedule });
 
+// The cfg.unlockFilters blocklists as AdGuard has them: [{ name, url, enabled }]
+async function getUnlockFilters() {
+  if (cfg.unlockFilters.length === 0) return [];
+  const st = await adguard('GET', '/filtering/status');
+  return (st.filters || []).filter((f) => cfg.unlockFilters.includes(f.name) || cfg.unlockFilters.includes(f.url));
+}
+
+const setFilterEnabled = (f, enabled) => adguard('POST', '/filtering/set_url', {
+  url: f.url, whitelist: false, data: { name: f.name, url: f.url, enabled },
+});
+
 // id -> display name ("tiktok" -> "TikTok"), fetched once
 let serviceNames = null;
 async function getServiceNames() {
@@ -216,39 +231,50 @@ function unlock(ip) {
       throw new HttpError(429, 'As liberações de hoje acabaram. Renova à meia-noite.');
     }
 
-    const cur = await getBlocked();
+    const [cur, filters] = await Promise.all([getBlocked(), getUnlockFilters()]);
     const ids = cur.ids || [];
-    if (ids.length === 0) throw new HttpError(409, 'Nada está bloqueado agora.');
+    const savedFilters = filters.filter((f) => f.enabled).map((f) => ({ name: f.name, url: f.url }));
+    if (ids.length === 0 && savedFilters.length === 0) throw new HttpError(409, 'Nada está bloqueado agora.');
     const free = scheduleFreeUntil(cur.schedule);
     if (free) throw new HttpError(409, `Já está liberado pelo horário até ${free}.`);
 
     const now = Date.now();
-    state.unlock = { at: now, until: now + cfg.unlockMinutes * 60000, ip, savedIds: ids };
+    state.unlock = { at: now, until: now + cfg.unlockMinutes * 60000, ip, savedIds: ids, savedFilters };
     state.uses.push({ at: now, ip });
     saveState(); // before touching AdGuard: a crash from here on is undone by relock()
 
     try {
       await putBlocked([], cur.schedule);
+      for (const f of savedFilters) await setFilterEnabled(f, false);
     } catch (e) {
-      state.unlock = null;
+      // Undo whatever was applied: expire the unlock now and let the relock
+      // loop put everything back (retrying until AdGuard accepts it).
+      state.unlock.until = Date.now();
       state.uses.pop();
       saveState();
       throw e;
     }
-    console.log(`unlock by ${ip} until ${new Date(state.unlock.until).toISOString()} (was: ${ids.join(', ')})`);
+    const was = [...ids, ...savedFilters.map((f) => f.name)];
+    console.log(`unlock by ${ip} until ${new Date(state.unlock.until).toISOString()} (was: ${was.join(', ')})`);
   });
 }
 
 // Must run inside serialized().
 async function relockNowIfDue() {
   if (!state.unlock || Date.now() < state.unlock.until) return;
+  const saved = state.unlock.savedFilters || [];
+  if (saved.length > 0) {
+    // Only lists that still exist (one removed in the UI meanwhile is skipped).
+    const present = new Set(((await adguard('GET', '/filtering/status')).filters || []).map((f) => f.url));
+    for (const f of saved) if (present.has(f.url)) await setFilterEnabled(f, true);
+  }
   const cur = await getBlocked();
   // Keep anything added in the AdGuard UI during the unlock.
   const ids = [...new Set([...(cur.ids || []), ...state.unlock.savedIds])];
   await putBlocked(ids, cur.schedule);
   state.unlock = null;
   saveState();
-  console.log(`relocked: ${ids.join(', ')}`);
+  console.log(`relocked: ${[...ids, ...saved.map((f) => f.name)].join(', ')}`);
 }
 
 function relockIfDue() {
@@ -267,9 +293,10 @@ setInterval(() => {
 async function status(ip) {
   rollDay();
   let ag = null;
+  let filters = [];
   let adguardError = null;
   try {
-    ag = await getBlocked();
+    [ag, filters] = await Promise.all([getBlocked(), getUnlockFilters()]);
   } catch (e) {
     adguardError = 'Não consegui falar com o AdGuard.';
     console.error(e.message);
@@ -287,7 +314,10 @@ async function status(ip) {
     uses: state.uses.map((u) => ({ at: u.at, ip: u.ip })),
     unlockedUntil: state.unlock ? state.unlock.until : null,
     scheduleFreeUntil: !state.unlock && ag ? scheduleFreeUntil(ag.schedule) : null,
-    services: ids.map((id) => names[id] || id),
+    services: [
+      ...ids.map((id) => names[id] || id),
+      ...(state.unlock ? state.unlock.savedFilters || [] : filters.filter((f) => f.enabled)).map((f) => f.name),
+    ],
     adguardError,
   };
 }
