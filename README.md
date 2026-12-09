@@ -49,6 +49,14 @@ in `services/brainroot-control/default.nix` and imports this repo's
 `default.nix` (systemd service + firewall). To update: push here, then on the
 server run `sudo nixos-rebuild switch --option tarball-ttl 0`.
 
+The unlock length and the daily quota are options, set in the server's
+config (no change to this repo needed, then `nixos-rebuild switch`):
+
+```nix
+services.brainroot-control.unlockMinutes = 30;  # default 20
+services.brainroot-control.unlocksPerDay = 2;   # default 3
+```
+
 The page is served at **http://brainroot.lan** (port 80): the app keeps the
 rewrite `brainroot.lan -> server.lan` in AdGuard.
 
